@@ -1,38 +1,23 @@
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_community.vectorstores import FAISS
 from langchain_core.prompts import PromptTemplate
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from youtube_transcript_api import TranscriptsDisabled,YouTubeTranscriptApi
-from typing import Literal,Optional
-from pydantic import Field
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnableLambda, RunnableParallel, RunnablePassthrough
 from dotenv import load_dotenv
 
 
 load_dotenv()
 
 model = ChatOpenAI(model='gpt-4o-mini', temperature=0.2)
+embedding = OpenAIEmbeddings(model='text-embedding-3-small')
 
 parser = StrOutputParser()
 
-video_id ="Gfr50f6ZBvo"
-
-try:
-    ytt_api = YouTubeTranscriptApi()
-    transcript_list = ytt_api.fetch(video_id=video_id, languages=['en'])
-
-    # flatten the script
-    transcript = " ".join(chunk.text for chunk in transcript_list)
-except TranscriptsDisabled:
-    print('No transcript available')
-
-
-splitter = RecursiveCharacterTextSplitter(chunk_size = 1000,chunk_overlap = 200)
-chunks = splitter.create_documents([transcript])
-
-
-embeddings = OpenAIEmbeddings(model='text-embedding-3-small')
-vector_store = FAISS.from_documents(chunks, embeddings)
+vector_store = FAISS.load_local(
+    'faiss_yt_store_index',
+    embedding,
+    allow_dangerous_deserialization=True
+    )
 
 
 retriever = vector_store.as_retriever(search_type='similarity', search_kwargs={'k':4})
@@ -48,13 +33,24 @@ prompt = PromptTemplate(
 input_variables=['context','question']
 )
 
+
+def get_context_doc(context_doc):
+    context_text = "\n\n".join(doc.page_content for doc in context_doc)
+
+    return context_text
+
+
 question = "Who is the speaker?"
-context_docs = retriever.invoke(question)
 
-context_window = "\n\n".join(doc.page_content for doc in context_docs)
+parallel_chain = RunnableParallel({
+    'context' : retriever | RunnableLambda(get_context_doc),
+    'question' : RunnablePassthrough()
+})
 
-chain = prompt | model | parser
 
-result = chain.invoke({'context':context_window, 'question': question})
+
+main_chain = parallel_chain | prompt | model | parser
+
+result = main_chain.invoke(question)
 
 print(result)
